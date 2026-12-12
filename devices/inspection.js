@@ -3,7 +3,9 @@ import {compatibility,desks,scenarios,units} from './catalog.js';
 export function unitOverview(work) {
   const occupied = new Map();
   for (const row of work) {
-    if (row.state === 'held') occupied.set(row.device,row.id);
+    const holding = !row.reassignedAt &&
+      (row.state === 'held' || row.state === 'paused' || row.state === 'expired');
+    if (holding && row.device) occupied.set(row.device,row.id);
   }
 
   return units.map(unit => {

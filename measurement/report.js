@@ -50,6 +50,23 @@ function trafficTable(report) {
   return lines;
 }
 
+function pauseSection(report) {
+  const {pause,overdue}=report.split.outcome;
+  return [
+    '## 暂停与超时实测（拆包）','',
+    '| 场景 | 新增传输字节 | 暂停状态取样 | 结果 |',
+    '| --- | ---: | ---: | --- |',
+    '| 短暂停两次打开后恢复 | '+format(pause.bytes)+' | '+pause.samples+' 次 | 同一任务继续，记录含 '+pause.segments.length+' 个计数段 |',
+    '| 超时后邻桌先领 | '+format(overdue.bytes)+' | '+overdue.samples+' 次 | 样机改由新体验位持有（'+
+      overdue.timeline.map(row=>row.kind).join(' → ')+'，重新领取样机），旧暂停不能恢复 |',
+    '',
+    '短暂停记录的采样范围仍为 '+pause.record.window.from+' 至 '+pause.record.window.through+
+      ' 秒，实际计数段 '+pause.segments.map(row=>row.from+'–'+row.through).join('、')+
+      '，暂停段 '+pause.pauses.map(row=>row.from+'–'+row.through).join('、')+'。',
+    '暂停中打开的页面不请求采样明细；旧记录的原采样范围在档案中仍可完整打开。','',
+  ];
+}
+
 export function markdown(report) {
   const {standard,single,split,chromium} = report;
   const lines = [
@@ -72,7 +89,8 @@ export function markdown(report) {
       '### 请求时间线','',...trafficTable(variant),'');
   }
   lines.push('## 体验核对','','签发记录 '+split.outcome.records.length+' 份。',
-    '样机领取响应中断后通过原操作号确认。两种构建的采样、领用与对照结果一致。','');
+    '样机领取响应中断后通过原操作号确认。两种构建的采样、领用、暂停与超时结果一致。','',
+    ...pauseSection(report));
   return lines.join('\n');
 }
 

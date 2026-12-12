@@ -10,6 +10,7 @@ export function kind(path) {
   if (path.endsWith('/devices')) return 'devices';
   if (path.endsWith('/sample')) return 'sample';
   if (path.endsWith('/timeline')) return 'timeline';
+  if (path.endsWith('/pause')||path.endsWith('/resume')) return 'lease';
   if (path.startsWith('/api/record')) return 'record';
   if (path === '/api/compare') return 'comparison';
   if (path.endsWith('.js')) return 'script';
@@ -73,6 +74,8 @@ export async function trace(context, page, origin) {
   return {
     boundary(name) { phase = name; },
     rows() { return all.slice(); },
+    mark() { return all.length; },
+    since(mark) { return all.slice(mark); },
     async metrics() {
       const {metrics} = await cdp.send('Performance.getMetrics');
       const values = Object.fromEntries(metrics.filter(item => ['ScriptDuration', 'TaskDuration',

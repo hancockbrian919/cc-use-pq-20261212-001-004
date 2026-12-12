@@ -11,7 +11,7 @@ export async function room(host,id,events) {
   const detail=box();
   const history=button('办理流水',()=>events.open('timeline',id),{class:'secondary'});
   const label=heading(2,work.desk,{'data-room':id,'data-revision':work.revision});
-  if(work.state==='held') {
+  if(work.state!=='idle') {
     const {trial}=await import('./trial.js');
     if(events.signal.aborted) return;
     host.replaceChildren(label,action(history),detail);

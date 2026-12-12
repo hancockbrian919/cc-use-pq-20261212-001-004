@@ -1,6 +1,6 @@
 import {heading,item,list,p} from './dom.js';
 
-const results={valid:'有效',missed:'无响应',quality:'信号弱',late:'超时',excluded:'区间外'};
+const results={valid:'有效',missed:'无响应',quality:'信号弱',late:'超时',paused:'暂停',excluded:'区间外'};
 const direction={left:'左侧在本次对照中领先',right:'右侧在本次对照中领先',tie:'两侧结果相同',
   insufficient:'有效样本不足，无法判断'};
 

@@ -1,4 +1,5 @@
 import {demoSignals} from '../devices/catalog.js';
+import {normalizePauses,segments} from './pauses.js';
 
 const quotient = (numerator,denominator) => denominator ? Math.round(numerator*1000/denominator)/10 : null;
 
@@ -29,17 +30,27 @@ function aggregate(rows) {
   };
 }
 
-export function observations(scenario,device,window) {
+// Signals inside a pause are neither a success nor a missed report. They are
+// dropped before the payload is built, so nothing measured while the guide was
+// paused leaves the desk; only the pause boundaries and a count remain.
+export function observations(scenario,device,window,pauses=[]) {
   const source=demoSignals(scenario,device);
-  const included=source.filter(row=>row.second>=window.from && row.second<window.through)
-    .map(row=>({...row,result:classify(row,scenario)}));
+  const quiet=normalizePauses(pauses,window);
+  const inside=source.filter(row=>row.second>=window.from && row.second<window.through);
+  const counted=inside.filter(row=>!quiet.some(pause=>row.second>=pause.from&&row.second<pause.through));
+  const included=counted.map(row=>({...row,result:classify(row,scenario)}));
   const outcome=aggregate(included);
   return {
     window,
+    pauses:quiet,
+    segments:segments(window,quiet),
     included,
+    measured:included.length,
+    paused:inside.length-included.length,
     ...outcome,
     coverage:quotient(included.length,source.length),
-    sufficient:outcome.considered>=scenario.minSamples && outcome.counts.valid>=Math.ceil(scenario.minSamples/2),
+    sufficient:outcome.considered>=scenario.minSamples &&
+      outcome.counts.valid>=Math.ceil(scenario.minSamples/2),
   };
 }
 
@@ -47,9 +58,10 @@ function evidenceDelta(left,right) {
   const rightSignals=new Map(right.included.map(row=>[row.id,row]));
   return left.included.map(row=>{
     const other=rightSignals.get(row.id);
+    const comparable=row.result==='valid'&&other?.result==='valid';
     return {
       id:row.id,second:row.second,left:row.result,right:other?.result??'excluded',
-      lagDifference:other?.result==='valid'&&row.result==='valid' ? other.response-row.response : null,
+      lagDifference:comparable ? other.response-row.response : null,
     };
   });
 }

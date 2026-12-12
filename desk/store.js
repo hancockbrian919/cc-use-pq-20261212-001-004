@@ -18,6 +18,7 @@ export function openStore(path) {
     CREATE TABLE IF NOT EXISTS desks (id TEXT PRIMARY KEY,value TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS records (code TEXT PRIMARY KEY,value TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS orders (id TEXT PRIMARY KEY,signature TEXT NOT NULL,value TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS leases (device TEXT PRIMARY KEY,grant INTEGER NOT NULL);
   `);
   const init=db.prepare('INSERT OR IGNORE INTO desks VALUES (?,?)');
   const selectDesk=db.prepare('SELECT value FROM desks WHERE id=?');
@@ -28,6 +29,8 @@ export function openStore(path) {
   const record=db.prepare('INSERT INTO records VALUES (?,?)');
   const selectOrder=db.prepare('SELECT signature,value FROM orders WHERE id=?');
   const order=db.prepare('INSERT INTO orders VALUES (?,?,?)');
+  const selectLease=db.prepare('SELECT grant FROM leases WHERE device=?');
+  const saveLease=db.prepare('INSERT INTO leases VALUES (?,?) ON CONFLICT(device) DO UPDATE SET grant=excluded.grant');
 
   function transaction(fn) {
     db.exec('BEGIN IMMEDIATE');
@@ -43,7 +46,9 @@ export function openStore(path) {
   try {
     transaction(()=>{
       for (const desk of desks) init.run(desk.id,JSON.stringify({
-        id:desk.id,state:'idle',revision:0,scenario:null,device:null,window:null,lastCode:null,history:[],
+        id:desk.id,state:'idle',revision:0,scenario:null,device:null,window:null,
+        pauses:[],pausedAt:null,startedAt:null,dueAt:null,lease:null,reassignedAt:null,
+        lastCode:null,history:[],
       }));
     });
   } catch(error) {
@@ -61,6 +66,14 @@ export function openStore(path) {
     ensure(row,404,'record','找不到这份体验记录');
     return row;
   }
+  function grant(device) {
+    return selectLease.get(device)?.grant??0;
+  }
+  function nextGrant(device) {
+    const value=grant(device)+1;
+    saveLease.run(device,value);
+    return value;
+  }
 
   function mutate(id, kind, key, input, transition) {
     ensure(typeof key==='string'&&/^[a-z0-9_-]{8,80}$/i.test(key),400,'key','操作号格式不正确');
@@ -71,7 +84,8 @@ export function openStore(path) {
         ensure(old.signature===signature,409,'different_order','操作号已用于另一项办理');
         return {...decode(old),reused:true};
       }
-      const {next,document}=transition(group(id));
+      const {next,document,others=[]}=transition(group(id),{nextGrant,grant});
+      for (const other of others) updateDesk.run(JSON.stringify(other.next),other.id);
       if (document) record.run(document.code,JSON.stringify(document));
       updateDesk.run(JSON.stringify(next),id);
       const response={id,state:next.state,revision:next.revision,record:document?.code??null};
@@ -82,7 +96,7 @@ export function openStore(path) {
   return {
     all:()=>selectDesks.all().map(decode),
     records:()=>selectRecords.all().map(decode),
-    group,signed,mutate,
+    group,signed,mutate,grant,nextGrant,
     close:()=>db.close(),
   };
 }

@@ -20,7 +20,7 @@ export async function archive(host,signal,selected) {
     const {showSample}=await import('./samples.js');
     if(scope.aborted) return;
     const metrics=box();
-    showSample(metrics,data.summary);
+    showSample(metrics,{...data.summary,pauses:data.pauses??[],segments:data.segments??[]});
     detail.replaceChildren(heading(3,data.deviceName,{'data-record':data.code}),
       p(data.scenarioTitle+' · 固件 '+data.firmware+' · '+data.serial),
       p('签发 '+data.at),metrics,action(node('a',{href:'/api/record/'+code+'.txt',download:true},'下载体验记录')));

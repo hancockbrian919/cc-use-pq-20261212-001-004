@@ -15,23 +15,25 @@ const featureStages={
   room:'open',trial:'claim',samples:'sample',archive:'signature',comparison:'comparison',timeline:'timeline', 'unit-index':'inventory','unit-detail':'inspection',
 };
 const requests={
-  '/api/room/north':'open',
-  '/api/room/north/devices':'open',
-  '/api/room/north/sample':'sample',
-  '/api/records':'signature',
-  '/api/record/north-4':'signature',
-  '/api/compare':'comparison',
-  '/api/room/north/timeline':'timeline',
-  '/api/units':'inventory',
-  '/api/unit/iris-east':'inspection',
+  '/api/room/north':['open',200],
+  '/api/room/north/devices':['open',200],
+  '/api/room/north/sample':['sample',200],
+  '/api/room/north/pause':['pause',201],
+  '/api/room/north/resume':['pause',201],
+  '/api/records':['signature',200],
+  '/api/record/north-4':['signature',200],
+  '/api/compare':['comparison',200],
+  '/api/room/north/timeline':['timeline',200],
+  '/api/units':['inventory',200],
+  '/api/unit/iris-east':['inspection',200],
 };
 
 function phasesAreCorrect(variant,rows) {
   assert.deepEqual(rows.filter(row=>row.phase==='entry'&&row.path.startsWith('/api/')).map(row=>row.path),['/api/rooms']);
-  for(const [path,phase] of Object.entries(requests)) {
+  for(const [path,[phase,status]] of Object.entries(requests)) {
     const first=rows.find(row=>row.path===path);
     assert.equal(first?.phase,phase,path);
-    assert.equal(first?.status,200,path);
+    assert.equal(first?.status,status,path);
   }
   if(variant==='split') {
     for(const [feature,phase] of Object.entries(featureStages)) {
@@ -43,8 +45,8 @@ function phasesAreCorrect(variant,rows) {
 }
 
 async function visit(variant) {
-  let tick=0;
-  const model=experience(':memory:',()=>new Date(Date.UTC(2026,11,12,9,0,tick++)));
+  const clock={now:Date.UTC(2026,11,12,9,0,0)};
+  const model=experience(':memory:',()=>new Date(clock.now));
   const server=http(model,resolve('dist',variant));
   server.listen(0,'127.0.0.1');
   await once(server,'listening');
@@ -56,14 +58,21 @@ async function visit(variant) {
     const errors=[];
     page.on('pageerror',error=>errors.push(error.message));
     const lab=await trace(context,page,origin);
-    const result=await walk(page,model,lab,origin);
+    const result=await walk(page,model,lab,origin,clock);
     phasesAreCorrect(variant,result.requests);
     assert.deepEqual(errors,[]);
     for(const metrics of [result.initial,result.end]) assert.equal(metrics.display.viewport,metrics.display.content);
     const layout=stability(result.end.display.layout);
     assert.ok(layout<=.1,'累积布局偏移 '+layout);
+    assert.ok(result.result.pause.samples===0,'暂停状态不应读取采样');
+    assert.ok(result.result.overdue.samples===0,'超时后不应读取采样');
+    if(variant==='split') {
+      assert.ok(result.result.pause.bytes<=12000,'暂停到恢复新增字节 '+result.result.pause.bytes);
+      assert.ok(result.result.overdue.scripts<=12000,'超时新增脚本字节 '+result.result.overdue.scripts);
+    }
     return {buckets:phases(result.requests),waterfall:waterfall(result.requests),layout,
-      initial:result.initial,runtime:result.end.values,outcome:result.result};
+      initial:result.initial,runtime:result.end.values,outcome:result.result,
+      budget:{pause:result.result.pause.bytes,overdue:result.result.overdue.bytes}};
   } finally {
     await context.close();
     await new Promise((resolve,reject)=>server.close(error=>error?reject(error):resolve()));

@@ -8,11 +8,13 @@ let active;
 let pending;
 let sending=false;
 
+const labels={idle:'可办理',held:'体验中',paused:'讲解暂停',expired:'待归还',reassigned:'已重新分配'};
+
 async function lobby() {
   const rooms=await get('rooms');
   overview.replaceChildren(...rooms.map(row=>box(
     heading(3,row.title),
-    p(row.state==='held'?'体验中':'可办理',{'data-room-state':row.id}),
+    p(labels[row.state]??labels.idle,{'data-room-state':row.id}),
     action(button('打开体验位',()=>open('room',row.id),{'data-open':row.id})),
   )));
 }

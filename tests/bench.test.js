@@ -6,6 +6,7 @@ import {tmpdir} from 'node:os';
 import {desks,units,scenarios,compatibility,demoSignals,suggestions} from '../devices/catalog.js';
 import {unitOverview,deviceIndex} from '../devices/inspection.js';
 import {bands,classify,compareRuns,observations} from '../trials/analysis.js';
+import {remainingSeconds} from '../trials/rules.js';
 import {experience} from '../desk/service.js';
 
 const north=desks[0];
@@ -22,7 +23,9 @@ const cobble=units[4];
 
 function fixture(t,path=':memory:') {
   let time=0;
-  const model=experience(path,()=>new Date(Date.UTC(2026,11,12,6,0,time++)));
+  const model=experience(path,()=>new Date(Date.UTC(2026,11,12,6,0,time)));
+  const dispatch=model.dispatch.bind(model);
+  model.dispatch=(room,kind,key,input)=>{const response=dispatch(room,kind,key,input);time++;return response;};
   t.after(()=>model.close());
   return model;
 }
@@ -389,4 +392,118 @@ test('revision checks and receipt survive a reopen on the native SQLite database
   assert.equal(last.inspect('iris-east').holder,null);
   assert.equal(last.dispatch('north','sign','persist-sign',{revision:1}).record,'north-2');
   assert.equal(last.records().length,1);
+});
+
+function timed(path=':memory:') {
+  const start=Date.UTC(2026,11,12,6,0,0);
+  let now=start;
+  const model=experience(path,()=>new Date(now));
+  let n=0;
+  const at=seconds=>{now=start+seconds*1000;};
+  const run=(room,kind,extra={})=>model.dispatch(room,kind,room+'-timed-'+(++n).toString().padStart(4,'0'),
+    {revision:model.work(room).revision,...extra});
+  return {model,at,run,start};
+}
+
+test('pause keeps the unit and freezes evidence without counting a device miss',t=>{
+  const {model,at,run}=timed();
+  t.after(()=>model.close());
+  at(10); run('north','choose',{device:'iris-east',scenario:'captions'});
+  at(30);
+  const paused=run('north','pause');
+  assert.equal(paused.state,'paused');
+  assert.equal(paused.revision,2);
+  const work=model.work('north');
+  assert.equal(work.state,'paused');
+  assert.equal(remainingSeconds(work,Date.UTC(2026,11,12,6,0,30)),220);
+  assert.ok(work.coverage.pauses.some(row=>row.from===20));
+  assert.equal(model.devices('south','captions').find(row=>row.id==='iris-east').ready,false);
+  assert.equal(model.inspect('iris-east').holder.id,'north');
+  refused('paused',()=>run('north','window',{from:0,through:24}));
+  refused('paused',()=>run('north','sign'));
+  const frozen=model.sample('north',{from:0,through:24});
+  assert.equal(frozen.considered,5);
+  assert.equal(frozen.counts.missed,1);
+  assert.equal(frozen.included.some(row=>row.second===21),false);
+  assert.deepEqual(frozen.pauses,[{from:20,through:24}]);
+  assert.equal(model.work('north').revision,2);
+  at(35);
+  const resumed=run('north','resume');
+  assert.equal(resumed.state,'held');
+  assert.equal(model.work('north').pauses.length,1);
+  assert.equal(model.timeline('north').map(row=>row.kind).join(','),'choose,pause,resume');
+});
+
+test('resume after a short pause continues the same task and reopens the counted stretch',t=>{
+  const {model,at,run}=timed();
+  t.after(()=>model.close());
+  at(0); run('north','choose',{device:'iris-east',scenario:'captions'});
+  at(13); run('north','pause');
+  at(16); run('north','resume');
+  const work=model.work('north');
+  assert.equal(work.state,'held');
+  assert.equal(work.window.from,0);
+  assert.equal(work.window.through,24);
+  const sample=model.sample('north',{from:0,through:24});
+  assert.equal(sample.sufficient,true);
+  assert.deepEqual(sample.included.map(row=>row.second),[2,5,8,12,17,21]);
+  assert.deepEqual(sample.pauses,[{from:13,through:16}]);
+  assert.equal(sample.counts.missed,1);
+  const signed=run('north','sign');
+  const record=model.signed(signed.record);
+  assert.deepEqual(record.window,{from:0,through:24});
+  assert.ok(record.segments.length>=2);
+  assert.equal(record.paused,sample.paused);
+  assert.ok(model.printable(record.code).includes('暂停区间'));
+  assert.ok(model.printable(record.code).includes('实际计数'));
+});
+
+test('overdue pause may resume or be handed to a neighbouring room, never both',t=>{
+  const {model,at,run}=timed();
+  t.after(()=>model.close());
+  at(10); run('north','choose',{device:'iris-east',scenario:'captions'});
+  at(30); run('north','pause');
+  at(400);
+  const overdue=model.work('north');
+  assert.equal(overdue.state,'expired');
+  assert.equal(remainingSeconds(overdue,Date.UTC(2026,11,12,6,6,40)),0);
+  assert.equal(model.devices('south','captions').find(row=>row.id==='iris-east').ready,true);
+  at(430); run('south','choose',{device:'iris-east',scenario:'captions'});
+  assert.equal(model.inspect('iris-east').holder.id,'south');
+  assert.equal(model.work('north').state,'reassigned');
+  assert.equal(model.work('north').reassignedAt,'2026-12-12T06:07:10.000Z');
+  refused('lease',()=>run('north','resume'));
+  refused('lease',()=>run('north','sign'));
+  assert.equal(model.work('north').window.through,24);
+  assert.deepEqual(model.timeline('north').map(row=>row.kind),['choose','pause','reassign']);
+  assert.equal(model.timeline('south').at(-1).kind,'choose');
+});
+
+test('a stale resume confirmation cannot evict the neighbour that already claimed',t=>{
+  const {model,at,run}=timed();
+  t.after(()=>model.close());
+  at(10); run('north','choose',{device:'iris-east',scenario:'captions'});
+  at(20); run('north','pause');
+  at(400);
+  const stale=model.work('north');
+  run('south','choose',{device:'iris-east',scenario:'captions'});
+  const winner=model.work('south');
+  refused('stale',()=>model.dispatch('north','resume','north-timed-late',
+    {revision:stale.revision}));
+  assert.equal(model.work('south').revision,winner.revision);
+  assert.equal(model.inspect('iris-east').holder.id,'south');
+  assert.equal(model.work('north').state,'reassigned');
+});
+
+test('overdue paused evidence can be signed before anyone else claims the unit',t=>{
+  const {model,at,run}=timed();
+  t.after(()=>model.close());
+  at(10); run('north','choose',{device:'iris-east',scenario:'captions'});
+  at(30); run('north','pause');
+  at(400);
+  assert.equal(model.work('north').state,'expired');
+  const signed=run('north','sign');
+  const record=model.signed(signed.record);
+  assert.equal(record.summary.considered,5);
+  assert.equal(model.inspect('iris-east').holder,null);
 });
